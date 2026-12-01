@@ -1,157 +1,86 @@
+/* 2.23 Шифр RSA. Использование: ./rsa A|B <m> */
+#include "crypto_util.h"
 
-#include <stdio.h>
-#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
-// Структура ключей RSA
-typedef struct {
-    int p;
-    int q;
-    int n;
-    int phi;
-    int e;
-    int d;
-} rsa_key_t;
+typedef struct
+{
+	const char *name;
+	uint64_t    p;
+	uint64_t    q;
+	uint64_t    n;
+	uint64_t    phi;
+	uint64_t    d;	/* открытый */
+	uint64_t    c;	/* секретный */
+} rsa_user_t;
 
-// Быстрое возведение в степень по модулю
-int mod_pow(int a, int n, int mod) {
-    int64_t result = 1;
-    int64_t base = a % mod;
+static int rsa_user_init(rsa_user_t *u)
+{
+	u->n   = u->p * u->q;
+	u->phi = (u->p - 1) * (u->q - 1);
 
-    while (n > 0) {
-        if (n % 2 == 1) {
-            result = result * base % mod;
-        }
+	if (cu_inv_mod(u->d, u->phi, &u->c) != 0)
+	{
+		CU_LOG_ERR("d=%llu not coprime with phi=%llu",
+		           (unsigned long long)u->d, (unsigned long long)u->phi);
+		return -1;
+	}
 
-        base = base * base % mod;
-        n /= 2;
-    }
-
-    return (int)result;
+	return 0;
 }
 
-// Расширенный алгоритм Евклида
-int extended_gcd(int a, int b, int *x, int *y) {
-    if (b == 0) {
-        *x = 1;
-        *y = 0;
-        return a;
-    }
+int main(int argc, char **argv)
+{
+	rsa_user_t users[] =
+	{
+		{ .name = "A", .p = 131, .q = 227, .d = 3 },
+		{ .name = "B", .p = 113, .q = 281, .d = 3 },
+	};
+	rsa_user_t *dst = NULL;
+	uint64_t    m, e, m2;
 
-    int x1, y1;
-    int g = extended_gcd(b, a % b, &x1, &y1);
+	for (size_t i = 0; i < ARRAY_SIZE(users); i++)
+	{
+		if (rsa_user_init(&users[i]) != 0)
+			return 1;
+		printf("%s: N=%llu phi=%llu d=%llu c=%llu\n", users[i].name,
+		       (unsigned long long)users[i].n, (unsigned long long)users[i].phi,
+		       (unsigned long long)users[i].d, (unsigned long long)users[i].c);
+	}
 
-    *x = y1;
-    *y = x1 - (a / b) * y1;
+	if (argc < 3)
+	{
+		printf("usage: %s A|B <m>\n", argv[0]);
+		return 1;
+	}
 
-    return g;
-}
+	for (size_t i = 0; i < ARRAY_SIZE(users); i++)
+	{
+		if (strcmp(argv[1], users[i].name) == 0)
+			dst = &users[i];
+	}
 
-// Вычисление обратного элемента
-int mod_inverse(int a, int mod) {
-    int x, y;
+	if (NULL == dst)
+	{
+		CU_LOG_ERR("unknown user %s", argv[1]);
+		return 1;
+	}
 
-    if (extended_gcd(a, mod, &x, &y) != 1) {
-        return -1;
-    }
+	m = strtoull(argv[2], NULL, 10);
+	if (m >= dst->n)
+	{
+		CU_LOG_ERR("m=%llu must be < N=%llu", (unsigned long long)m,
+		           (unsigned long long)dst->n);
+		return 1;
+	}
 
-    return (x % mod + mod) % mod;
-}
+	e  = cu_pow_mod(m, dst->d, dst->n);	/* шифрует любой - ключ открытый */
+	m2 = cu_pow_mod(e, dst->c, dst->n);	/* расшифровать может только владелец c */
 
-// Генерация ключей RSA
-int generate_keys(rsa_key_t *key, int p, int q, int d) {
-    key->p = p;
-    key->q = q;
+	printf("to %s: m=%llu -> e=%llu -> m'=%llu %s\n", dst->name,
+	       (unsigned long long)m, (unsigned long long)e,
+	       (unsigned long long)m2, m == m2 ? "OK" : "FAIL");
 
-    key->n = p * q;
-    key->phi = (p - 1) * (q - 1);
-
-    key->d = d;
-    key->e = mod_inverse(d, key->phi);
-
-    return key->e != -1;
-}
-
-// Шифрование открытым ключом
-int rsa_encrypt(int message, const rsa_key_t *key) {
-    return mod_pow(message, key->e, key->n);
-}
-
-// Расшифрование секретным ключом
-int rsa_decrypt(int encrypted, const rsa_key_t *key) {
-    return mod_pow(encrypted, key->d, key->n);
-}
-
-// Вывод параметров ключа
-void print_keys(const char *name, const rsa_key_t *key) {
-    printf("\nSubscriber %s:\n", name);
-    printf("p = %d, q = %d\n", key->p, key->q);
-    printf("n = %d\n", key->n);
-    printf("phi(n) = %d\n", key->phi);
-    printf("Public key:  (e=%d, n=%d)\n", key->e, key->n);
-    printf("Private key: (d=%d, n=%d)\n", key->d, key->n);
-}
-
-int main(void) {
-    rsa_key_t A, B;
-
-    // Генерация ключей двух абонентов
-    if (!generate_keys(&A, 131, 227, 3) ||
-        !generate_keys(&B, 113, 281, 3)) {
-        printf("Key generation error!\n");
-        return 1;
-    }
-
-    print_keys("A", &A);
-    print_keys("B", &B);
-
-    // Выбор получателя сообщения
-    char recipient;
-
-    printf("\nChoose recipient (A/B): ");
-
-    if (scanf(" %c", &recipient) != 1) {
-        return 1;
-    }
-
-    const rsa_key_t *key;
-
-    if (recipient == 'A' || recipient == 'a') {
-        key = &A;
-    } else if (recipient == 'B' || recipient == 'b') {
-        key = &B;
-    } else {
-        printf("Invalid recipient!\n");
-        return 1;
-    }
-
-    // Ввод сообщения
-    int message;
-
-    printf("Enter message (0..%d): ", key->n - 1);
-
-    if (scanf("%d", &message) != 1 ||
-        message < 0 || message >= key->n) {
-        printf("Invalid message!\n");
-        return 1;
-    }
-
-    // Шифрование сообщения
-    int encrypted = rsa_encrypt(message, key);
-
-    // Расшифрование сообщения получателем
-    int decrypted = rsa_decrypt(encrypted, key);
-
-    printf("\n--- RSA ---\n");
-    printf("Original message: %d\n", message);
-    printf("Encrypted message: %d\n", encrypted);
-    printf("Decrypted message: %d\n", decrypted);
-
-    if (message == decrypted) {
-        printf("Success: message restored!\n");
-    } else {
-        printf("Error: decryption failed!\n");
-        return 1;
-    }
-
-    return 0;
+	return m == m2 ? 0 : 1;
 }
