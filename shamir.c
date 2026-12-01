@@ -1,125 +1,62 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdint.h>
-#include <time.h>
+/* 2.21 Шифр Шамира. Использование: ./shamir "текст" */
+#include "crypto_util.h"
 
-#define P 30803
+#include <string.h>
 
-int mod_pow(int base, int exp, int mod) {
-    int64_t result = 1;
-    int64_t b = base % mod;
+#define SHAMIR_P	30803
 
-    while (exp > 0) {
-        if (exp % 2 == 1) {
-            result = (result * b) % mod;
-        }
+typedef struct
+{
+	uint64_t c;
+	uint64_t d;
+} shamir_key_t;
 
-        b = (b * b) % mod;
-        exp /= 2;
-    }
+static uint64_t shamir_transfer(const shamir_key_t *a,
+                                const shamir_key_t *b,
+                                uint64_t            m,
+                                int                 verbose)
+{
+	uint64_t x1 = cu_pow_mod(m,  a->c, SHAMIR_P);	/* A -> B */
+	uint64_t x2 = cu_pow_mod(x1, b->c, SHAMIR_P);	/* B -> A */
+	uint64_t x3 = cu_pow_mod(x2, a->d, SHAMIR_P);	/* A -> B */
+	uint64_t x4 = cu_pow_mod(x3, b->d, SHAMIR_P);	/* B читает */
 
-    return (int)result;
+	if (verbose)
+		printf("m=%-5llu x1=%-5llu x2=%-5llu x3=%-5llu x4=%-5llu\n",
+		       (unsigned long long)m,  (unsigned long long)x1,
+		       (unsigned long long)x2, (unsigned long long)x3,
+		       (unsigned long long)x4);
+
+	return x4;
 }
 
-int gcd(int a, int b) {
-    while (b != 0) {
-        int r = a % b;
-        a = b;
-        b = r;
-    }
+int main(int argc, char **argv)
+{
+	const char   *msg = argc > 1 ? argv[1] : "Hello, Shamir!";
+	size_t        len = strlen(msg);
+	shamir_key_t  ka;
+	shamir_key_t  kb;
+	char          out[1024];
 
-    return a;
-}
+	if (len >= sizeof(out))
+	{
+		CU_LOG_ERR("message too long (%zu)", len);
+		return 1;
+	}
 
-int extended_gcd(int a, int b, int *x, int *y) {
-    if (b == 0) {
-        *x = 1;
-        *y = 0;
-        return a;
-    }
+	/* c*d = 1 mod (p-1): тогда (m^c)^d = m по малой теореме Ферма */
+	cu_gen_coprime_pair(SHAMIR_P - 1, &ka.c, &ka.d);
+	cu_gen_coprime_pair(SHAMIR_P - 1, &kb.c, &kb.d);
 
-    int x1, y1;
-    int d = extended_gcd(b, a % b, &x1, &y1);
+	printf("p = %d\n", SHAMIR_P);
+	printf("A: c_A = %llu, d_A = %llu\n", (unsigned long long)ka.c, (unsigned long long)ka.d);
+	printf("B: c_B = %llu, d_B = %llu\n", (unsigned long long)kb.c, (unsigned long long)kb.d);
 
-    *x = y1;
-    *y = x1 - (a / b) * y1;
+	/* Каждый байт < p, поэтому шифруем побайтно как отдельные сообщения */
+	for (size_t i = 0; i < len; i++)
+		out[i] = (char)shamir_transfer(&ka, &kb, (unsigned char)msg[i], 1);
+	out[len] = '\0';
 
-    return d;
-}
-
-int mod_inverse(int a, int mod) {
-    int x, y;
-
-    if (extended_gcd(a, mod, &x, &y) != 1) {
-        return -1;
-    }
-
-    x %= mod;
-
-    if (x < 0) {
-        x += mod;
-    }
-
-    return x;
-}
-
-int generate_key(void) {
-    int c;
-
-    do {
-        c = 2 + rand() % (P - 3);
-    } while (gcd(c, P - 1) != 1);
-
-    return c;
-}
-
-int main(void) {
-    srand((unsigned)time(NULL));
-
-    int m;
-
-    printf("Enter message (1..%d): ", P - 1);
-
-    if (scanf("%d", &m) != 1 || m < 1 || m >= P) {
-        printf("Invalid message!\n");
-        return 1;
-    }
-
-    int c_A = generate_key();
-    int c_B = generate_key();
-
-    int d_A = mod_inverse(c_A, P - 1);
-    int d_B = mod_inverse(c_B, P - 1);
-
-    if (d_A == -1 || d_B == -1) {
-        printf("Key generation error!\n");
-        return 1;
-    }
-
-    printf("\np = %d\n", P);
-    printf("A: c_A = %d, d_A = %d\n", c_A, d_A);
-    printf("B: c_B = %d, d_B = %d\n\n", c_B, d_B);
-
-    int x1 = mod_pow(m, c_A, P);
-    printf("A -> B: x1 = %d\n", x1);
-
-    int x2 = mod_pow(x1, c_B, P);
-    printf("B -> A: x2 = %d\n", x2);
-
-    int x3 = mod_pow(x2, d_A, P);
-    printf("A -> B: x3 = %d\n", x3);
-
-    int decrypted = mod_pow(x3, d_B, P);
-
-    printf("\nOriginal message: %d\n", m);
-    printf("Decrypted message: %d\n", decrypted);
-
-    if (m == decrypted) {
-        printf("Success: message restored!\n");
-    } else {
-        printf("Error: messages do not match!\n");
-        return 1;
-    }
-
-    return 0;
+	printf("sent:     \"%s\"\nreceived: \"%s\"\n", msg, out);
+	return strcmp(msg, out) == 0 ? 0 : 1;
 }
